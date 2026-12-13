@@ -28,8 +28,10 @@ from .net import curl_proxy_kwargs
 from .url_safety import assert_url_allowed_async
 
 # Match the engine fast-path: real Chrome JA3/JA4 + H2 fingerprint so target
-# sites don't see "headless client claiming to be Chrome".
-IMPERSONATE = "chrome131"
+# sites don't see "headless client claiming to be Chrome". chrome131 is now
+# served DDG's 202 anomaly wall; chrome136 is the newest profile curl_cffi
+# 0.15 supports.
+IMPERSONATE = "chrome136"
 
 # Cap on manually-followed redirect hops. We disable the HTTP client's
 # automatic redirect handling (which would chase a 30x straight to an

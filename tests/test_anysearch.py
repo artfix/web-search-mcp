@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from search_mcp.engines.anysearch import AnySearchEngine
-from search_mcp.engines.base import SearchFilters
+from search_mcp.engines.base import EngineKeyError, SearchFilters
 
 # pytest.ini sets `asyncio_mode = auto` so async tests are auto-marked.
 
@@ -193,15 +193,41 @@ async def test_search_sets_rank_and_engine(monkeypatch):
     assert all(r.engine == "anysearch" for r in out)
 
 
-async def test_search_non_200_returns_empty(monkeypatch):
+async def test_search_rate_limit_raises(monkeypatch):
     e = AnySearchEngine()
     _patch_session(
         monkeypatch,
         lambda *a, **kw: _mock_session_returning(429, None, text="Too Many Requests"),
     )
 
-    out = await e.search("hello", max_results=10)
+    with pytest.raises(EngineKeyError, match="HTTP 429"):
+        await e.search("hello", max_results=10)
+
+
+async def test_search_quota_exhausted_raises(monkeypatch):
+    e = AnySearchEngine()
+    _patch_session(
+        monkeypatch,
+        lambda *a, **kw: _mock_session_returning(
+            402, None, text="Free quota exhausted"
+        ),
+    )
+
+    with pytest.raises(EngineKeyError, match="quota exhausted"):
+        await e.search("hello", max_results=10)
+
+
+async def test_search_server_error_stays_empty_and_records_status(monkeypatch):
+    e = AnySearchEngine()
+    _patch_session(
+        monkeypatch,
+        lambda *a, **kw: _mock_session_returning(503, None, text="Unavailable"),
+    )
+
+    diagnostics: dict = {}
+    out = await e.search("hello", max_results=10, diagnostics=diagnostics)
     assert out == []
+    assert diagnostics["http_status"]["anysearch"] == 503
 
 
 async def test_search_malformed_json_returns_empty(monkeypatch):

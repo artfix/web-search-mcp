@@ -26,9 +26,12 @@ Strategy:
   * supports_browser_fallback is False — a JSON API that returns nothing or
     malformed data is genuinely empty, so a headless re-render is pointless.
 
-Caveats: the anonymous tier is IP rate-limited; on a 429/5xx, a network
-error, or malformed JSON we return ``[]`` rather than raise, so a flaky
-endpoint never poisons the aggregator.
+Caveats: the anonymous tier is IP rate-limited. Quota/auth failures
+(HTTP 401/402/403/429) raise ``EngineKeyError`` with an actionable message so
+a dead key or exhausted quota is not reported as a silent empty. Transport
+errors, malformed JSON, and 5xx responses still return ``[]`` (5xx records
+``diagnostics["http_status"]`` so the aggregator can report a refusal), so a
+flaky endpoint never poisons the aggregator.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from ..keystore import get_secret
 from ..net import curl_proxy_kwargs
 from .base import (
     Engine,
+    EngineKeyError,
     SearchFilters,
     SearchResult,
 )
@@ -159,6 +163,7 @@ class AnySearchEngine(Engine):
             headers["Authorization"] = f"Bearer {key}"
 
         results: list[SearchResult] = []
+        status: int | None = None
         try:
             async with AsyncSession(
                 impersonate=IMPERSONATE,
@@ -171,7 +176,8 @@ class AnySearchEngine(Engine):
                     _ENDPOINT,
                     json={"query": query, "max_results": clamped},
                 )
-                if resp.status_code == 200:
+                status = resp.status_code
+                if status == 200:
                     try:
                         payload = resp.json()
                     except Exception:
@@ -183,6 +189,25 @@ class AnySearchEngine(Engine):
             results = []
         except Exception:
             results = []
+
+        # A quota/auth refusal is a different signal from "no matches": raise
+        # it into the aggregator's errors map instead of silently returning an
+        # empty list. 5xx still returns [] but leaves the status for the
+        # aggregator's refused-engine report; transport errors stay silent.
+        if not results and status is not None and status >= 400:
+            if diagnostics is not None:
+                diagnostics.setdefault("http_status", {})[self.name] = status
+            if status == 402:
+                raise EngineKeyError(
+                    "anysearch: free quota exhausted (HTTP 402). Register an API "
+                    "key at https://anysearch.com/console/api-keys and set "
+                    "SEARCH_MCP_ANYSEARCH_API_KEY."
+                )
+            if status in (401, 403, 429):
+                raise EngineKeyError(
+                    f"anysearch: the API refused the request (HTTP {status}). "
+                    "Check the configured key or retry later."
+                )
 
         # We override search(), so the shared tail contract (post-filter +
         # diagnostics + rank) must be applied explicitly — see
